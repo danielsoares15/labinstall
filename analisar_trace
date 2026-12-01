@@ -1,0 +1,346 @@
+#!/bin/bash
+# ==============================================================================
+# Script: analisar_trace
+# Descrição: Analisador automático de arquivos de trace (.tr) gerados pelo NS-2.
+#            Suporta formato Wireless Antigo (ex: normalEnviroment_CBR.tcl),
+#            Wireless Novo (use-newtrace) e Cabeado (Wired).
+#            Calcula PDR, PLR, Throughput, Atraso Fim-a-Fim, Jitter e Overhead.
+# ==============================================================================
+
+set -e
+
+show_help() {
+    echo "Uso: analisar_trace <arquivo_trace.tr> [opções]"
+    echo ""
+    echo "Opções:"
+    echo "  -o, --output <arquivo>   Salva o relatório em um arquivo de texto"
+    echo "  -h, --help               Exibe esta mensagem de ajuda"
+    echo ""
+    echo "Exemplos:"
+    echo "  analisar_trace /opt/ns-2.34-allinone/TRACE_Arquivo.tr"
+    echo "  analisar_trace TRACE_Arquivo.tr -o relatorio_trace.txt"
+}
+
+TRACE_FILE=""
+OUTPUT_FILE=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        -o|--output)
+            OUTPUT_FILE="$2"
+            shift 2
+            ;;
+        *)
+            if [ -z "$TRACE_FILE" ]; then
+                TRACE_FILE="$1"
+            fi
+            shift
+            ;;
+    esac
+done
+
+if [ -z "$TRACE_FILE" ]; then
+    echo "[-] Erro: informe o arquivo de trace (.tr) para análise."
+    echo ""
+    show_help
+    exit 1
+fi
+
+if [ ! -f "$TRACE_FILE" ]; then
+    echo "[-] Erro: arquivo '$TRACE_FILE' não encontrado."
+    exit 1
+fi
+
+if [ ! -s "$TRACE_FILE" ]; then
+    echo "[-] Erro: arquivo '$TRACE_FILE' está vazio."
+    exit 1
+fi
+
+run_analysis() {
+    local file="$1"
+    local dir
+    dir="$(cd "$(dirname "$file")" && pwd)"
+
+    awk -v fname="$file" '
+    BEGIN {
+        fmt = "DESCONHECIDO"
+        start_time = -1
+        end_time = 0
+        first_data_time = -1
+        last_data_time = 0
+
+        sent_agt = 0
+        recv_agt = 0
+        drop_total = 0
+        drop_agt = 0
+        fwd_rtr = 0
+        ctrl_rtr = 0
+
+        recv_bytes = 0
+        total_delay = 0
+        delay_samples = 0
+        total_jitter = 0
+        jitter_samples = 0
+        has_prev_delay = 0
+        prev_delay = 0
+    }
+
+    # Ignora linhas vazias ou de configuração inicial (M, N, etc.)
+    /^[[:space:]]*$/ { next }
+    /^[MN][[:space:]]/ { next }
+
+    {
+        event = $1
+
+        # Detecta formato automaticamente na primeira linha de evento válida
+        if (fmt == "DESCONHECIDO") {
+            if ($2 == "-t") {
+                fmt = "WIRELESS_NEW"
+            } else if ($3 ~ /^_[0-9]+_$/ && ($4 == "AGT" || $4 == "RTR" || $4 == "MAC" || $4 == "IFQ")) {
+                fmt = "WIRELESS_OLD"
+            } else if (event == "+" || event == "-" || event == "r" || event == "d") {
+                fmt = "WIRED"
+            }
+        }
+
+        if (fmt == "WIRELESS_OLD") {
+            time = $2 + 0
+            layer = $4
+            pkt_id = $6
+            pkt_type = $7
+            pkt_size = $8 + 0
+
+            if (start_time < 0 || time < start_time) start_time = time
+            if (time > end_time) end_time = time
+
+            if (event == "s") type_sent[pkt_type]++
+            else if (event == "r") type_recv[pkt_type]++
+            else if (event == "D" || event == "d") {
+                type_drop[pkt_type]++
+                drop_total++
+            }
+            else if (event == "f") type_fwd[pkt_type]++
+
+            if (layer == "AGT") {
+                if (event == "s") {
+                    sent_agt++
+                    send_time[pkt_id] = time
+                    if (first_data_time < 0 || time < first_data_time) first_data_time = time
+                } else if (event == "r") {
+                    recv_agt++
+                    recv_bytes += pkt_size
+                    if (time > last_data_time) last_data_time = time
+                    if (pkt_id in send_time) {
+                        d = time - send_time[pkt_id]
+                        if (d >= 0) {
+                            total_delay += d
+                            delay_samples++
+                            if (has_prev_delay) {
+                                j = d - prev_delay
+                                if (j < 0) j = -j
+                                total_jitter += j
+                                jitter_samples++
+                            }
+                            prev_delay = d
+                            has_prev_delay = 1
+                        }
+                    }
+                } else if (event == "D" || event == "d") {
+                    drop_agt++
+                }
+            } else if (layer == "RTR") {
+                if (event == "f") fwd_rtr++
+                if ((event == "s" || event == "f") && (pkt_type == "AODV" || pkt_type == "OLSR" || pkt_type == "DSR" || pkt_type == "DSDV" || pkt_type == "message")) {
+                    ctrl_rtr++
+                }
+            }
+        }
+        else if (fmt == "WIRELESS_NEW") {
+            time = 0; layer = ""; pkt_id = ""; pkt_type = ""; pkt_size = 0
+            for (i = 2; i <= NF; i++) {
+                if ($i == "-t") time = $(i+1) + 0
+                else if ($i == "-Nl") layer = $(i+1)
+                else if ($i == "-Ii") pkt_id = $(i+1)
+                else if ($i == "-It") pkt_type = $(i+1)
+                else if ($i == "-Il") pkt_size = $(i+1) + 0
+            }
+
+            if (start_time < 0 || time < start_time) start_time = time
+            if (time > end_time) end_time = time
+
+            if (event == "s") type_sent[pkt_type]++
+            else if (event == "r") type_recv[pkt_type]++
+            else if (event == "d" || event == "D") {
+                type_drop[pkt_type]++
+                drop_total++
+            }
+            else if (event == "f") type_fwd[pkt_type]++
+
+            if (layer == "AGT") {
+                if (event == "s") {
+                    sent_agt++
+                    send_time[pkt_id] = time
+                    if (first_data_time < 0 || time < first_data_time) first_data_time = time
+                } else if (event == "r") {
+                    recv_agt++
+                    recv_bytes += pkt_size
+                    if (time > last_data_time) last_data_time = time
+                    if (pkt_id in send_time) {
+                        d = time - send_time[pkt_id]
+                        if (d >= 0) {
+                            total_delay += d
+                            delay_samples++
+                            if (has_prev_delay) {
+                                j = d - prev_delay
+                                if (j < 0) j = -j
+                                total_jitter += j
+                                jitter_samples++
+                            }
+                            prev_delay = d
+                            has_prev_delay = 1
+                        }
+                    }
+                } else if (event == "d" || event == "D") {
+                    drop_agt++
+                }
+            } else if (layer == "RTR") {
+                if (event == "f") fwd_rtr++
+                if ((event == "s" || event == "f") && (pkt_type == "AODV" || pkt_type == "OLSR" || pkt_type == "DSR" || pkt_type == "DSDV" || pkt_type == "message")) {
+                    ctrl_rtr++
+                }
+            }
+        }
+        else if (fmt == "WIRED") {
+            time = $2 + 0
+            pkt_type = $5
+            pkt_size = $6 + 0
+            pkt_id = $12
+
+            if (start_time < 0 || time < start_time) start_time = time
+            if (time > end_time) end_time = time
+
+            if (event == "+") {
+                type_sent[pkt_type]++
+                if (!(pkt_id in seen_sent)) {
+                    seen_sent[pkt_id] = 1
+                    sent_agt++
+                    send_time[pkt_id] = time
+                    if (first_data_time < 0 || time < first_data_time) first_data_time = time
+                }
+            } else if (event == "r") {
+                type_recv[pkt_type]++
+                recv_agt++
+                recv_bytes += pkt_size
+                if (time > last_data_time) last_data_time = time
+                if (pkt_id in send_time) {
+                    d = time - send_time[pkt_id]
+                    if (d >= 0) {
+                        total_delay += d
+                        delay_samples++
+                        if (has_prev_delay) {
+                            j = d - prev_delay
+                            if (j < 0) j = -j
+                            total_jitter += j
+                            jitter_samples++
+                        }
+                        prev_delay = d
+                        has_prev_delay = 1
+                    }
+                }
+            } else if (event == "d") {
+                type_drop[pkt_type]++
+                drop_total++
+                drop_agt++
+            }
+        }
+    }
+
+    END {
+        sim_duration = (start_time >= 0 && end_time > start_time) ? (end_time - start_time) : 0
+        data_duration = (first_data_time >= 0 && last_data_time > first_data_time) ? (last_data_time - first_data_time) : sim_duration
+
+        pdr = (sent_agt > 0) ? (recv_agt / sent_agt) * 100.0 : 0.0
+        lost_agt = (sent_agt > recv_agt) ? (sent_agt - recv_agt) : 0
+        plr = (sent_agt > 0) ? (lost_agt / sent_agt) * 100.0 : 0.0
+
+        throughput_kbps = (data_duration > 0) ? (recv_bytes * 8.0) / (data_duration * 1000.0) : 0.0
+        throughput_mbps = throughput_kbps / 1000.0
+
+        avg_delay_ms = (delay_samples > 0) ? (total_delay / delay_samples) * 1000.0 : 0.0
+        avg_jitter_ms = (jitter_samples > 0) ? (total_jitter / jitter_samples) * 1000.0 : 0.0
+        nrl = (recv_agt > 0) ? (ctrl_rtr / recv_agt) : 0.0
+
+        print "======================================================================"
+        print "                 RELATÓRIO DE ANÁLISE DE TRACE (NS-2)                 "
+        print "======================================================================"
+        printf " Arquivo analisado       : %s\n", fname
+        printf " Formato detectado       : %s\n", fmt
+        printf " Tempo de simulação      : %.2f s -> %.2f s (Duração: %.2f s)\n", (start_time < 0 ? 0 : start_time), end_time, sim_duration
+        print "----------------------------------------------------------------------"
+        print " [MÉTRICAS DE ENTREGA - CAMADA DE APLICAÇÃO (AGT)]"
+        printf " Pacotes Enviados        : %d\n", sent_agt
+        printf " Pacotes Recebidos       : %d\n", recv_agt
+        printf " Pacotes Perdidos        : %d\n", lost_agt
+        printf " Descartes Totais (Drop) : %d\n", drop_total
+        printf " Encaminhamentos (RTR)   : %d\n", fwd_rtr
+        printf " Taxa de Entrega (PDR)   : %.2f %%\n", pdr
+        printf " Taxa de Perda (PLR)     : %.2f %%\n", plr
+        print "----------------------------------------------------------------------"
+        print " [DESEMPENHO DA REDE]"
+        printf " Bytes Recebidos (AGT)   : %d bytes\n", recv_bytes
+        printf " Throughput Médio        : %.2f kbps (%.4f Mbps)\n", throughput_kbps, throughput_mbps
+        printf " Atraso Médio Fim-a-Fim  : %.3f ms\n", avg_delay_ms
+        printf " Jitter Médio            : %.3f ms\n", avg_jitter_ms
+        printf " Overhead Roteamento NRL : %.4f (%d pacotes de controle RTR)\n", nrl, ctrl_rtr
+        print "----------------------------------------------------------------------"
+        print " [DETALHAMENTO POR TIPO DE PACOTE]"
+        printf " %-14s %12s %12s %12s %12s\n", "Tipo", "Enviados", "Recebidos", "Encaminh.", "Descartados"
+
+        for (t in type_sent) types[t] = 1
+        for (t in type_recv) types[t] = 1
+        for (t in type_drop) types[t] = 1
+        for (t in type_fwd)  types[t] = 1
+
+        for (t in types) {
+            printf " %-14s %12d %12d %12d %12d\n", t, type_sent[t]+0, type_recv[t]+0, type_fwd[t]+0, type_drop[t]+0
+        }
+        print "======================================================================"
+    }
+    ' "$file"
+
+    # Se existirem arquivos throughput*.tr no mesmo diretório (ex: normalEnviroment_CBR.tcl), resume cada fluxo
+    shopt -s nullglob
+    local th_files=("$dir"/throughput*.tr)
+    shopt -u nullglob
+
+    if [ ${#th_files[@]} -gt 0 ]; then
+        echo ""
+        echo " [RESUMO DOS FLUXOS DE VAZÃO (throughput*.tr)]"
+        printf " %-22s %14s %14s %12s\n" "Arquivo" "Vazão Média" "Vazão Máxima" "Amostras"
+        for tf in "${th_files[@]}"; do
+            awk -v bname="$(basename "$tf")" '
+            NF >= 2 {
+                val = $2 + 0
+                sum += val
+                count++
+                if (count == 1 || val > max) max = val
+            }
+            END {
+                avg = (count > 0) ? (sum / count) : 0
+                printf " %-22s %9.4f Mbps %9.4f Mbps %12d\n", bname, avg, max+0, count+0
+            }' "$tf"
+        done
+        echo "======================================================================"
+    fi
+}
+
+if [ -n "$OUTPUT_FILE" ]; then
+    run_analysis "$TRACE_FILE" | tee "$OUTPUT_FILE"
+    echo "[*] Relatório salvo em: $OUTPUT_FILE"
+else
+    run_analysis "$TRACE_FILE"
+fi

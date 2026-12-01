@@ -2,5 +2,6 @@
 * text=auto eol=lf
 installlab text eol=lf
 update text eol=lf
+analisar_trace text eol=lf
 *.sh text eol=lf
 *.md text eol=lf

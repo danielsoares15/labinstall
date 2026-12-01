@@ -15,6 +15,43 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Opções de linha de comando para pós-instalação (simulação e análise de trace)
+AUTO_SIMULATE="ask"
+CUSTOM_TCL=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -s|--simular)
+            AUTO_SIMULATE="yes"
+            shift
+            ;;
+        --sem-simular|--no-sim)
+            AUTO_SIMULATE="no"
+            shift
+            ;;
+        --tcl)
+            CUSTOM_TCL="$2"
+            AUTO_SIMULATE="yes"
+            shift 2
+            ;;
+        -h|--help)
+            echo "Uso: ./update [opções]"
+            echo ""
+            echo "Opções:"
+            echo "  -s, --simular           Executa simulação e análise de trace automaticamente após instalar"
+            echo "  --sem-simular           Pula a pergunta de simulação ao final da instalação"
+            echo "  --tcl <arquivo.tcl>     Define um script TCL específico para simular após instalar"
+            echo "  -h, --help              Exibe esta ajuda"
+            exit 0
+            ;;
+        *)
+            shift
+            ;;
+    esac
+done
+
 echo "======================================================================"
 echo "    INICIANDO INSTALAÇÃO DO LABORATÓRIO E NS-2.34 ALLINONE (DEBIAN)   "
 echo "======================================================================"
@@ -189,21 +226,116 @@ done
 # Permite acesso geral aos arquivos instalados
 chmod -R 777 "$INSTALL_DIR"
 
+# Instala o script de análise de trace globalmente em /usr/local/bin
+if [ -f "$SCRIPT_DIR/analisar_trace" ]; then
+    cp "$SCRIPT_DIR/analisar_trace" /usr/local/bin/analisar_trace
+    chmod +x /usr/local/bin/analisar_trace
+fi
+
 echo "======================================================================"
 echo "    INSTALAÇÃO DO NS-2.34 CONCLUÍDA COM SUCESSO!                      "
 echo "======================================================================"
 echo ""
 echo "O NS-2 foi instalado em: $NS_ROOT"
-echo "Links criados em: /usr/local/bin/ns e /usr/local/bin/nam"
+echo "Links criados em: /usr/local/bin/ns, /usr/local/bin/nam e /usr/local/bin/analisar_trace"
 echo "Configuração global salva em: $PROFILE_FILE"
 echo ""
 echo "Para carregar as variáveis na sessão atual imediatamente, execute:"
 echo "    source /etc/profile.d/ns2.sh"
 echo ""
-echo "Para testar o simulador com os arquivos de teste do repositório:"
+echo "Para testar o simulador e analisar o trace manualmente depois:"
 echo "    cd $INSTALL_DIR"
 echo "    ns normalEnviroment_CBR.tcl"
-echo ""
-echo "Para verificar a versão do NS-2:"
-echo "    ns -v   (ou digite 'ns' para abrir o console interativo '%')"
+echo "    analisar_trace TRACE_Arquivo.tr"
 echo "======================================================================"
+
+# ==============================================================================
+# 7. Opção Pós-Instalação: Executar Simulação e Análise de Trace
+# ==============================================================================
+executar_simulacao_e_analise() {
+    # Carrega as variáveis de ambiente recém-criadas na sessão atual
+    # shellcheck disable=SC1090
+    source "$PROFILE_FILE"
+
+    local tcl_path="$CUSTOM_TCL"
+    if [ -z "$tcl_path" ]; then
+        if [ "$AUTO_SIMULATE" = "ask" ] && [ -t 0 ]; then
+            echo ""
+            read -r -p "Informe o caminho do script .tcl [Enter para padrão: $INSTALL_DIR/normalEnviroment_CBR.tcl]: " user_tcl
+            if [ -n "$user_tcl" ]; then
+                tcl_path="$user_tcl"
+            else
+                tcl_path="$INSTALL_DIR/normalEnviroment_CBR.tcl"
+            fi
+        else
+            tcl_path="$INSTALL_DIR/normalEnviroment_CBR.tcl"
+        fi
+    fi
+
+    if [ ! -f "$tcl_path" ]; then
+        echo "[-] Erro: Arquivo TCL '$tcl_path' não encontrado."
+        return 1
+    fi
+
+    local sim_dir
+    local tcl_file
+    sim_dir="$(cd "$(dirname "$tcl_path")" && pwd)"
+    tcl_file="$(basename "$tcl_path")"
+
+    echo ""
+    echo "======================================================================"
+    echo "    EXECUTANDO SIMULAÇÃO NS-2: $tcl_file"
+    echo "======================================================================"
+    cd "$sim_dir"
+
+    # Executa a simulação (tolera erro apenas se nam/xgraph falharem sem ambiente gráfico DISPLAY)
+    set +e
+    ns "$tcl_file"
+    local ns_exit=$?
+    set -e
+
+    if [ "$ns_exit" -ne 0 ]; then
+        echo "[!] Aviso: O NS-2 retornou código $ns_exit (comum em terminais sem interface gráfica quando o TCL chama 'nam' ou 'xgraph')."
+        echo "[*] Verificando se o arquivo de trace (.tr) foi gerado..."
+    fi
+
+    # Identifica o arquivo de trace gerado (prioriza TRACE_Arquivo.tr ou o .tr mais recente que não seja throughput*.tr)
+    local trace_file=""
+    if [ -f "$sim_dir/TRACE_Arquivo.tr" ] && [ -s "$sim_dir/TRACE_Arquivo.tr" ]; then
+        trace_file="$sim_dir/TRACE_Arquivo.tr"
+    else
+        trace_file=$(find "$sim_dir" -maxdepth 1 -type f -name "*.tr" ! -name "throughput*.tr" -printf "%T@ %p\n" 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2-)
+    fi
+
+    if [ -z "$trace_file" ] || [ ! -s "$trace_file" ]; then
+        echo "[-] Nenhum arquivo de trace (.tr) válido foi encontrado em $sim_dir."
+        return 1
+    fi
+
+    local report_file="$sim_dir/relatorio_trace.txt"
+    echo ""
+    echo "[*] Iniciando análise automática do trace: $trace_file"
+    if command -v analisar_trace >/dev/null 2>&1; then
+        analisar_trace "$trace_file" -o "$report_file"
+    elif [ -f "$SCRIPT_DIR/analisar_trace" ]; then
+        bash "$SCRIPT_DIR/analisar_trace" "$trace_file" -o "$report_file"
+    else
+        echo "[-] Script analisar_trace não encontrado."
+        return 1
+    fi
+}
+
+if [ "$AUTO_SIMULATE" = "yes" ]; then
+    executar_simulacao_e_analise
+elif [ "$AUTO_SIMULATE" = "ask" ] && [ -t 0 ]; then
+    echo ""
+    read -r -p "Deseja executar uma simulação e analisar o trace agora? [s/N]: " resposta
+    case "$resposta" in
+        [sS]|[sS][iI][mM]|[yY]|[yY][eE][sS])
+            executar_simulacao_e_analise
+            ;;
+        *)
+            echo "[*] Simulação pulada. Quando quiser analisar um trace, execute: analisar_trace <arquivo.tr>"
+            ;;
+    esac
+fi

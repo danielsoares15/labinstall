@@ -16,7 +16,7 @@
 [Início Rápido](#-início-rápido) •
 [O que é Instalado](#-o-que-é-instalado) •
 [Fluxo de Execução](#-fluxo-de-execução) •
-[Testes de Validação](#-testes-de-validação) •
+[Simulação e Análise de Trace](#-simulação-e-análise-de-trace) •
 [Créditos](#-créditos)
 
 </div>
@@ -33,6 +33,7 @@ O **LabInstall** resolve isso de ponta a ponta:
 - Baixa a versão patched e testada **[dioxfile/ns-2.34-allinone](https://github.com/dioxfile/ns-2.34-allinone)** (que já integra o protocolo **UM-OLSR**).
 - Extrai, compila e instala todos os módulos de forma 100% autônoma.
 - Injeta as variáveis de ambiente (`PATH`, `LD_LIBRARY_PATH`, `TCL_LIBRARY`) tanto a nível de sistema (`/etc/profile.d/ns2.sh`) quanto nos arquivos `.bashrc`, além de criar links simbólicos em `/usr/local/bin` para uso imediato.
+- Oferece **opção pós-instalação para executar a simulação e analisar automaticamente o arquivo de trace (`.tr`)**, gerando métricas de rede completas (PDR, PLR, Throughput, Atraso Fim-a-Fim, Jitter e Overhead de Roteamento).
 
 ---
 
@@ -52,10 +53,22 @@ cd labinstall
 
 ### 3. Conceder permissão e executar
 ```bash
-chmod +x installlab update
+chmod +x installlab update analisar_trace
 ./installlab
 ```
 > *(Você também pode executar diretamente `./update`, ambos funcionam perfeitamente como root).*
+
+#### Opções adicionais de execução
+```bash
+# Instalar e já rodar simulação + análise de trace automaticamente (sem perguntar)
+./installlab --simular
+
+# Instalar e rodar um script .tcl específico ao final
+./installlab --tcl /caminho/para/seu_cenario.tcl
+
+# Instalar sem exibir a pergunta de simulação ao final
+./installlab --sem-simular
+```
 
 ---
 
@@ -86,38 +99,66 @@ flowchart TD
     G --> H[Executa ./install autônomo]
     H --> I["Configura /etc/profile.d/ns2.sh & ~/.bashrc"]
     I --> J["Cria links simbólicos em /usr/local/bin"]
-    J --> K([Concluído: Pronto para Simular!])
+    J --> K{"Executar simulação\ne análise de trace?"}
+    K -- Sim --> L["Roda ns normalEnviroment_CBR.tcl"]
+    L --> M["analisar_trace gera relatório\n(PDR, Vazão, Atraso, Jitter, NRL)"]
+    M --> N([Concluído!])
+    K -- Não --> N
 ```
 
 ---
 
-## 🧪 Testes de Validação
+## 📊 Simulação e Análise de Trace
 
-Após a finalização do script, seu ambiente estará 100% pronto. Você pode validar a instalação com os testes abaixo:
+Ao final da instalação, o script pergunta automaticamente se você deseja **executar uma simulação de teste e analisar o trace gerado** (ou você pode passar `--simular` para rodar direto).
 
-### 1. Testar o console interativo do NS-2
+Além disso, o utilitário **`analisar_trace`** fica instalado globalmente em `/usr/local/bin/analisar_trace` para ser usado em qualquer simulação futura!
+
+### Como usar o analisador de trace manualmente
 ```bash
-ns
-```
-*Se a instalação foi bem-sucedida, você verá o prompt interativo `%`. Digite `exit` para sair.*
+# Analisar o trace gerado pelo cenário padrão
+analisar_trace /opt/ns-2.34-allinone/TRACE_Arquivo.tr
 
-### 2. Testar o Network Animator (NAM)
-```bash
-nam
-```
-*A janela gráfica do NAM será aberta na sua área de trabalho.*
-
-### 3. Rodar simulação real com protocolo OLSR
-O pacote traz cenários de exemplo prontos para execução em `/opt/ns-2.34-allinone`:
-```bash
-cd /opt/ns-2.34-allinone
-ns normalEnviroment_CBR.tcl
+# Analisar e salvar o relatório em um arquivo de texto
+analisar_trace TRACE_Arquivo.tr -o relatorio_trace.txt
 ```
 
-Cenários de teste disponíveis no diretório:
-- `normalEnviroment_CBR.tcl`: Simulação com tráfego CBR e roteamento OLSR.
-- `PM_10n_600xy.tcl`: Modelo de mobilidade com 10 nós.
-- `D_cbrTraf4.tcl`: Padrão de geração de tráfego de dados.
+### Métricas calculadas automaticamente
+O `analisar_trace` detecta automaticamente o formato do arquivo `.tr` (**Wireless Antigo**, **Wireless Novo / `use-newtrace`** ou **Cabeado / Wired**) e calcula:
+
+- **Entrega de Pacotes (AGT)**: Pacotes enviados, recebidos, perdidos, descartados (`Drop`) e encaminhados (`RTR`).
+- **PDR (Packet Delivery Ratio)**: Taxa percentual de entrega de pacotes.
+- **PLR (Packet Loss Ratio)**: Taxa percentual de perda de pacotes.
+- **Throughput Médio (Vazão)**: Em `kbps` e `Mbps`, além de resumo automático dos arquivos `throughput*.tr` quando presentes.
+- **Atraso Médio Fim-a-Fim (End-to-End Delay)**: Em milissegundos (`ms`).
+- **Jitter Médio**: Variação média do atraso entre pacotes consecutivos (`ms`).
+- **Overhead de Roteamento (NRL)**: Razão entre pacotes de controle de roteamento (OLSR/AODV/DSR/DSDV) e pacotes de dados recebidos.
+- **Detalhamento por Protocolo/Tipo**: Contagem de enviados, recebidos, encaminhados e descartados por tipo de pacote (`cbr`, `tcp`, `AODV`, `OLSR`, etc.).
+
+### Testes manuais rápidos
+
+1. **Testar o console interativo do NS-2:**
+   ```bash
+   ns
+   ```
+   *Se a instalação foi bem-sucedida, você verá o prompt interativo `%`. Digite `exit` para sair.*
+
+2. **Testar o Network Animator (NAM):**
+   ```bash
+   nam
+   ```
+
+3. **Rodar simulação real com cenário incluído:**
+   ```bash
+   cd /opt/ns-2.34-allinone
+   ns normalEnviroment_CBR.tcl
+   analisar_trace TRACE_Arquivo.tr
+   ```
+
+   Cenários de teste disponíveis em `/opt/ns-2.34-allinone`:
+   - `normalEnviroment_CBR.tcl`: Simulação com tráfego CBR e geração de `TRACE_Arquivo.tr`, `NAM_Arquivo.nam` e `throughput*.tr`.
+   - `PM_10n_600xy.tcl`: Modelo de mobilidade Random Waypoint com 10 nós.
+   - `D_cbrTraf4.tcl`: Padrão de geração de tráfego CBR.
 
 ---
 
@@ -125,9 +166,11 @@ Cenários de teste disponíveis no diretório:
 
 ```text
 labinstall/
-├── installlab      # Script de inicialização / bootstrap (validação de root e despacho)
-├── update          # Script orquestrador de instalação, build e injeção de variáveis
-└── README.md       # Documentação detalhada e estilizada do projeto
+├── installlab       # Script de inicialização / bootstrap (validação de root e despacho)
+├── update           # Script orquestrador de instalação, build, variáveis e pós-simulação
+├── analisar_trace   # Analisador de arquivos de trace (.tr) do NS-2 (PDR, Vazão, Delay, Jitter, NRL)
+├── .gitattributes   # Garante quebras de linha LF para execução correta no Linux
+└── README.md        # Documentação detalhada e estilizada do projeto
 ```
 
 ---
