@@ -9,6 +9,9 @@
 
 set -e
 
+# Garante /usr/sbin e /sbin no PATH (evita falhas ao usar 'su' sem hífen no Debian)
+export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 # Garante execução como root
 if [ "$EUID" -ne 0 ]; then
     echo "[-] Erro: Este script precisa ser executado como root (sudo su)."
@@ -60,7 +63,7 @@ echo "======================================================================"
 echo "[1/6] Atualizando índices de pacotes e o sistema operacional..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get upgrade -y
+apt-get upgrade -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold"
 
 # 2. Instalação das dependências essenciais do NS-2 e utilitários
 echo "[2/6] Instalando dependências essenciais para compilação do NS-2..."
@@ -126,7 +129,6 @@ SERVICES_TO_DISABLE=(
     cups.service
     bluetooth.service
     haproxy.service
-    ssh.service
     smbd.service
     winbind.service
     openvpn.service
@@ -177,12 +179,12 @@ cd "$NS_ROOT"
 # 6. Configuração das Variáveis de Ambiente do NS-2
 echo "[6/6] Configurando variáveis de ambiente (PATH, LD_LIBRARY_PATH, TCL_LIBRARY)..."
 
-# Identifica diretórios reais de otcl e nam
-OTCL_DIR=$(find "$NS_ROOT" -maxdepth 1 -type d -name "otcl-*" | head -n 1)
-[ -z "$OTCL_DIR" ] && OTCL_DIR="$NS_ROOT/otcl-1.13"
+# Identifica diretórios reais de otcl e nam (seguro sob set -e)
+OTCL_DIR=$(find "$NS_ROOT" -maxdepth 1 -type d -name "otcl-*" | head -n 1 || true)
+OTCL_DIR="${OTCL_DIR:-$NS_ROOT/otcl-1.13}"
 
-NAM_DIR=$(find "$NS_ROOT" -maxdepth 1 -type d -name "nam-*" | head -n 1)
-[ -z "$NAM_DIR" ] && NAM_DIR="$NS_ROOT/nam-1.14"
+NAM_DIR=$(find "$NS_ROOT" -maxdepth 1 -type d -name "nam-*" | head -n 1 || true)
+NAM_DIR="${NAM_DIR:-$NS_ROOT/nam-1.14}"
 
 TCL_VER_DIR="$NS_ROOT/tcl8.4.18"
 TK_VER_DIR="$NS_ROOT/tk8.4.18"
@@ -200,11 +202,18 @@ EOF
 
 chmod 644 "$PROFILE_FILE"
 
-# Cria links simbólicos em /usr/local/bin para acesso imediato sem necessidade de reabrir o terminal
-[ -f "$NS_BIN_DIR/ns" ] && ln -sf "$NS_BIN_DIR/ns" /usr/local/bin/ns
-[ -f "$NAM_DIR/nam" ] && ln -sf "$NAM_DIR/nam" /usr/local/bin/nam
-[ -f "$NS_ROOT/bin/ns" ] && ln -sf "$NS_ROOT/bin/ns" /usr/local/bin/ns
-[ -f "$NS_ROOT/bin/nam" ] && ln -sf "$NS_ROOT/bin/nam" /usr/local/bin/nam
+# Cria links simbólicos em /usr/local/bin para acesso imediato (seguro sob set -e)
+if [ -f "$NS_BIN_DIR/ns" ]; then
+    ln -sf "$NS_BIN_DIR/ns" /usr/local/bin/ns
+elif [ -f "$NS_ROOT/bin/ns" ]; then
+    ln -sf "$NS_ROOT/bin/ns" /usr/local/bin/ns
+fi
+
+if [ -f "$NAM_DIR/nam" ]; then
+    ln -sf "$NAM_DIR/nam" /usr/local/bin/nam
+elif [ -f "$NS_ROOT/bin/nam" ]; then
+    ln -sf "$NS_ROOT/bin/nam" /usr/local/bin/nam
+fi
 
 # Adiciona aos arquivos .bashrc existentes (root e usuários comuns em /home)
 BASHRC_SNIPPET="
@@ -287,6 +296,12 @@ executar_simulacao_e_analise() {
     echo "    EXECUTANDO SIMULAÇÃO NS-2: $tcl_file"
     echo "======================================================================"
     cd "$sim_dir"
+
+    # Corrige placeholder 'NEW_SEED' presente no normalEnviroment_CBR.tcl (evita erro de inteiro no NS-2)
+    if grep -q 'seed NEW_SEED' "$tcl_file" 2>/dev/null; then
+        echo "[*] Ajustando placeholder 'NEW_SEED' -> '0' em $tcl_file para execução no NS-2..."
+        sed -i 's/seed NEW_SEED/seed 0/g' "$tcl_file"
+    fi
 
     # Executa a simulação (tolera erro apenas se nam/xgraph falharem sem ambiente gráfico DISPLAY)
     set +e

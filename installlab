@@ -7,6 +7,9 @@
 
 set -e
 
+# Garante /usr/sbin e /sbin no PATH (evita falhas ao usar 'su' sem hífen no Debian)
+export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 # Verifica se está sendo executado como root
 if [ "$EUID" -ne 0 ]; then
     echo "======================================================================"
@@ -35,7 +38,13 @@ TARGET_DIR="/opt/labinstall"
 if [ ! -d "$TARGET_DIR" ]; then
     echo "[*] Clonando repositório labinstall em $TARGET_DIR..."
     git clone https://github.com/danielsoares15/labinstall.git "$TARGET_DIR"
+else
+    echo "[*] Atualizando repositório existente em $TARGET_DIR..."
+    git -C "$TARGET_DIR" pull --ff-only 2>/dev/null || true
 fi
 
 chmod +x "$TARGET_DIR/update"
+if [ -f "$TARGET_DIR/analisar_trace" ]; then
+    chmod +x "$TARGET_DIR/analisar_trace"
+fi
 exec "$TARGET_DIR/update" "$@"

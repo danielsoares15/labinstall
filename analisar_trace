@@ -89,9 +89,9 @@ run_analysis() {
         prev_delay = 0
     }
 
-    # Ignora linhas vazias ou de configuração inicial (M, N, etc.)
-    /^[[:space:]]*$/ { next }
-    /^[MN][[:space:]]/ { next }
+    # Ignora linhas vazias ou de configuração inicial (M, N, etc.) — compatível com mawk e gawk
+    /^[ \t\r]*$/ { next }
+    /^[MN][ \t]/ { next }
 
     {
         event = $1
